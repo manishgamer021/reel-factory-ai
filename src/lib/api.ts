@@ -64,8 +64,20 @@ export async function apiSynthesizeVoice(payload: {
   speed: number;
   pitch: number;
   reelId: string;
+  preferredEngine?: 'auto' | 'gtts' | 'edge' | 'espeak';
 }) {
   return safeJson<{ ok: boolean; audioUrl: string; sizeBytes: number; engine: string }>('/api/voice/synthesize', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function apiUploadVoice(payload: {
+  base64Data: string;
+  originalName: string;
+  reelId: string;
+}) {
+  return safeJson<{ ok: boolean; audioUrl: string; sizeBytes: number; engine: string }>('/api/voice/upload', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
@@ -77,7 +89,16 @@ export async function apiRenderVideo(payload: {
   resolution: '1080x1920' | '720x1280';
   includeVoiceover: boolean;
   includeAmbientMusic: boolean;
-  voiceConfig?: { voice?: string; speed?: number; pitch?: number };
+  useSavedVoiceover?: boolean;
+  existingVoiceUrl?: string | null;
+  templateId?: string;
+  voiceConfig?: {
+    voice?: string;
+    speed?: number;
+    pitch?: number;
+    musicMood?: string;
+    preferredEngine?: 'auto' | 'gtts' | 'edge' | 'espeak';
+  };
 }) {
   return safeJson<{
     ok: boolean;
@@ -87,10 +108,14 @@ export async function apiRenderVideo(payload: {
     voiceoverUrl: string | null;
     hasVoiceover: boolean;
     hasAmbientMusic: boolean;
+    voiceEngine?: string;
     voiceError?: string | null;
+    templateUsed?: string;
+    musicMood?: string;
     srtContent: string;
     durationSec: number;
     resolution: string;
+    fps?: number;
     sizeBytes: number;
     engine: string;
   }>('/api/videos/render', {

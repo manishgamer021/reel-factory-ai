@@ -43,6 +43,7 @@ export function VideoProductionPage() {
   );
   const [includeVoiceover, setIncludeVoiceover] = useState(true);
   const [includeAmbient, setIncludeAmbient] = useState(true);
+  const [useSavedVoiceover, setUseSavedVoiceover] = useState(true);
   const [rendering, setRendering] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const [browserVideoUrl, setBrowserVideoUrl] = useState<string | null>(null);
@@ -58,6 +59,9 @@ export function VideoProductionPage() {
         resolution,
         includeVoiceover,
         includeAmbientMusic: includeAmbient,
+        useSavedVoiceover: useSavedVoiceover && Boolean(reel.voiceoverUrl),
+        existingVoiceUrl: reel.voiceoverUrl || null,
+        templateId: reel.templateId,
         voiceConfig: reel.voiceoverConfig,
       });
       createOrUpdateReel({
@@ -68,12 +72,12 @@ export function VideoProductionPage() {
         srtContent: res.srtContent,
       });
       if (includeVoiceover && !res.hasVoiceover) {
-        notify(`Video rendered, but voiceover failed (${res.voiceError || 'espeak-ng unavailable'}).`, 'warning');
+        notify(`Video rendered, but voiceover failed (${res.voiceError || 'TTS unavailable'}).`, 'warning');
       } else {
         const audioTag = res.hasVoiceover
-          ? (res.hasAmbientMusic ? 'with voiceover + music' : 'with voiceover')
-          : (res.hasAmbientMusic ? 'music only' : 'silent');
-        notify(`Rendered ${res.resolution} MP4 ${audioTag} (${(res.sizeBytes / 1024).toFixed(0)} KB)`, 'success');
+          ? `${res.voiceEngine || 'voice'}${res.hasAmbientMusic ? ` + ${res.musicMood}` : ''}`
+          : (res.hasAmbientMusic ? `${res.musicMood} only` : 'silent');
+        notify(`Rendered ${res.resolution} ${res.fps || 30}fps MP4 (${audioTag}, ${(res.sizeBytes / 1024).toFixed(0)} KB)`, 'success');
       }
     } catch (err) {
       notify((err as Error).message || 'FFmpeg render failed — try 720×1280 resolution.', 'error');
@@ -214,8 +218,19 @@ export function VideoProductionPage() {
                       onChange={(e) => setIncludeVoiceover(e.target.checked)}
                       className="accent-amber-500 h-4 w-4"
                     />
-                    Include espeak-ng voiceover track
+                    Include natural voiceover (gTTS / edge-tts / espeak)
                   </label>
+                  {reel.voiceoverUrl && includeVoiceover && (
+                    <label className="inline-flex items-center gap-2 cursor-pointer text-emerald-300">
+                      <input
+                        type="checkbox"
+                        checked={useSavedVoiceover}
+                        onChange={(e) => setUseSavedVoiceover(e.target.checked)}
+                        className="accent-emerald-500 h-4 w-4"
+                      />
+                      Reuse saved / uploaded audio track
+                    </label>
+                  )}
                   <label className="inline-flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
@@ -223,7 +238,7 @@ export function VideoProductionPage() {
                       onChange={(e) => setIncludeAmbient(e.target.checked)}
                       className="accent-emerald-500 h-4 w-4"
                     />
-                    Mix copyright-free ambient bed
+                    Mix ambient bed ({reel.voiceoverConfig.musicMood || 'Minimal Pulse'})
                   </label>
                 </div>
               </div>

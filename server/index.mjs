@@ -7,7 +7,7 @@ import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { readDb, writeDb, assertApprovedForPublish } from './store.mjs';
 import { generateIdeas, generateReelDraft, buildQualityScore, fingerprint } from './aiEngine.mjs';
-import { checkTtsAvailable, synthesizeVoiceover } from './voiceEngine.mjs';
+import { checkTtsAvailable, synthesizeVoiceover, saveUploadedVoice } from './voiceEngine.mjs';
 import { checkFfmpegAvailable, renderReelVideo, buildSrt } from './videoEngine.mjs';
 import { getMetaConfig, buildOAuthUrl, exchangeCodeForToken, publishReelContainer } from './instagramClient.mjs';
 
@@ -18,7 +18,7 @@ const DIST_DIR = path.join(PROJECT_ROOT, 'dist');
 
 const app = express();
 app.use(cors());
-app.use(express.json({ limit: '5mb' }));
+app.use(express.json({ limit: '15mb' }));
 app.use('/media', express.static(MEDIA_ROOT));
 
 // Keep OAuth CSRF states in memory
@@ -221,13 +221,13 @@ app.post('/api/ai/generate-draft', async (req, res) => {
   }
 });
 
-// ---- Voiceover Studio (espeak-ng Free WAV) ----
+// ---- Voiceover Studio (gTTS + edge-tts + espeak-ng Free Waterfall + Upload) ----
 app.post('/api/voice/synthesize', async (req, res) => {
   try {
-    const { text, voice = 'en-us', speed = 158, pitch = 46, reelId = 'preview' } = req.body || {};
+    const { text, voice = 'en-IN-PrabhatNeural', speed = 158, pitch = 46, reelId = 'preview', preferredEngine = 'auto' } = req.body || {};
     const audioDir = path.join(MEDIA_ROOT, 'audio');
     const fileBase = `${String(reelId).replace(/[^a-zA-Z0-9_-]/g, '')}_${Date.now()}`;
-    const result = await synthesizeVoiceover({ text, outDir: audioDir, fileBase, voice, speed, pitch });
+    const result = await synthesizeVoiceover({ text, outDir: audioDir, fileBase, voice, speed, pitch, preferredEngine });
     res.json({
       ok: true,
       audioUrl: `/media/audio/${result.fileName}`,
@@ -243,7 +243,25 @@ app.post('/api/voice/synthesize', async (req, res) => {
   }
 });
 
-// ---- Video Production (Real FFmpeg 1080x1920 MP4 + Thumbnail + SRT) ----
+app.post('/api/voice/upload', async (req, res) => {
+  try {
+    const { base64Data, originalName = 'upload.mp3', reelId = 'custom' } = req.body || {};
+    if (!base64Data) return res.status(400).json({ ok: false, error: 'Audio file data is required.' });
+    const audioDir = path.join(MEDIA_ROOT, 'audio');
+    const fileBase = `${String(reelId).replace(/[^a-zA-Z0-9_-]/g, '')}_up_${Date.now()}`;
+    const result = await saveUploadedVoice({ base64Data, originalName, outDir: audioDir, fileBase });
+    res.json({
+      ok: true,
+      audioUrl: `/media/audio/${result.fileName}`,
+      sizeBytes: result.sizeBytes,
+      engine: result.engine,
+    });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// ---- Video Production (Real FFmpeg Studio v2 30fps CRF20 MP4 + Thumbnail + SRT) ----
 app.post('/api/videos/render', async (req, res) => {
   if (renderInProgress) {
     return res.status(429).json({
@@ -254,7 +272,17 @@ app.post('/api/videos/render', async (req, res) => {
   renderInProgress = true;
   try {
     const db = await readDb();
-    const { reel: reelPayload, account: accountPayload, resolution = '1080x1920', includeVoiceover = true, includeAmbientMusic = true, voiceConfig = {} } = req.body || {};
+    const {
+      reel: reelPayload,
+      account: accountPayload,
+      resolution = '720x1280',
+      includeVoiceover = true,
+      includeAmbientMusic = true,
+      useSavedVoiceover = false,
+      existingVoiceUrl = null,
+      templateId = null,
+      voiceConfig = {},
+    } = req.body || {};
     const reel = reelPayload || db.reels.find((r) => r.id === req.body?.reelId);
     if (!reel) return res.status(400).json({ error: 'Reel data is required to render.' });
     const account = accountPayload || db.accounts.find((a) => a.id === reel.accountId) || { name: 'Reel Factory', username: '@reelfactory', primaryColor: '#f59e0b', secondaryColor: '#0b0e14', accentColor: '#10b981' };
@@ -266,6 +294,9 @@ app.post('/api/videos/render', async (req, res) => {
       resolution,
       includeVoiceover,
       includeAmbientMusic,
+      useSavedVoiceover,
+      existingVoiceUrl: existingVoiceUrl || reel.voiceoverUrl || null,
+      templateId: templateId || reel.templateId || 'kinetic-obsidian',
       voiceConfig,
     });
 
