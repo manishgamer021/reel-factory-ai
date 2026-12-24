@@ -156,6 +156,7 @@ export async function apiRenderVideo(payload: {
     templateUsed?: string;
     musicMood?: string;
     backgroundUsed?: string;
+    backgroundNote?: string | null;
     srtContent: string;
     durationSec: number;
     resolution: string;

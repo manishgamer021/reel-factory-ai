@@ -549,9 +549,9 @@ export async function renderReelVideo({
             `crop=${width}:${height}`,
             'setsar=1',
             `fps=${fps}`,
-            // Dark cinematic scrim + gentle saturation tone match
-            'eq=contrast=1.06:brightness=-0.04:saturation=0.92',
-            'drawbox=x=0:y=0:w=iw:h=ih:color=0x000000@0.48:t=fill',
+            // Keep stock B-roll vibrant & visible while ensuring crisp white caption contrast
+            'eq=contrast=1.08:brightness=0.02:saturation=1.05',
+            'drawbox=x=0:y=0:w=iw:h=ih:color=0x000000@0.28:t=fill',
           ];
           hasRealBg = true;
         }
@@ -561,14 +561,26 @@ export async function renderReelVideo({
     }
 
     if (!hasRealBg) {
+      // Rich animated multi-color brand gradient (NEVER blank black even with zero API keys!)
+      const c0 = bgHex;
+      const c1 = primaryHex;
+      const c2 = accentHex;
       args.push(
         '-f', 'lavfi',
-        '-i', `color=c=${bgHex}:s=${width}x${height}:r=${fps}:d=${totalDuration.toFixed(2)}`
+        '-i',
+        `gradients=s=${width}x${height}:r=${fps}:c0=${c0}:c1=${c1}:c2=${c2}:x0=0:y0=0:x1=${width}:y1=${height}:speed=0.025:d=${totalDuration.toFixed(2)}`
       );
+      preFilters = [
+        // Darken gradient smoothly so white studio captions read crisply over the rich moving glow
+        'drawbox=x=0:y=0:w=iw:h=ih:color=0x000000@0.54:t=fill',
+      ];
     }
 
     const allVideoFilters = [...preFilters, ...filters].join(',');
     const ambientExpr = shouldMixAmbient ? buildAmbientExpr(musicMood, totalDuration.toFixed(2)) : null;
+
+    // Warm podcast-style voice mastering (removes rumble, lifts vocal clarity, smooths peaks)
+    const voMaster = `aformat=sample_rates=44100:channel_layouts=stereo,highpass=f=80,equalizer=f=240:t=q:w=1.2:g=2,equalizer=f=3400:t=q:w=1.5:g=2,acompressor=threshold=-18dB:ratio=2.8:attack=10:release=140,apad=whole_dur=${totalDuration.toFixed(2)},volume=2.0,alimiter=limit=0.95`;
 
     if (voiceWavPath && ambientExpr) {
       args.push(
@@ -577,8 +589,8 @@ export async function renderReelVideo({
         '-i', ambientExpr,
         '-filter_complex',
         `[0:v]${allVideoFilters}[vout];` +
-          `[2:a]aformat=sample_rates=44100:channel_layouts=stereo,lowpass=f=1200,volume=0.38[amb];` +
-          `[1:a]aformat=sample_rates=44100:channel_layouts=stereo,apad=whole_dur=${totalDuration.toFixed(2)},volume=2.1,alimiter=limit=0.95[vo];` +
+          `[2:a]aformat=sample_rates=44100:channel_layouts=stereo,lowpass=f=1200,volume=0.32[amb];` +
+          `[1:a]${voMaster}[vo];` +
           `[vo][amb]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]`,
         '-map', '[vout]',
         '-map', '[aout]'
@@ -587,8 +599,7 @@ export async function renderReelVideo({
       args.push(
         '-i', voiceWavPath,
         '-filter_complex',
-        `[0:v]${allVideoFilters}[vout];` +
-          `[1:a]aformat=sample_rates=44100:channel_layouts=stereo,apad=whole_dur=${totalDuration.toFixed(2)},volume=2.1,alimiter=limit=0.95[aout]`,
+        `[0:v]${allVideoFilters}[vout];[1:a]${voMaster}[aout]`,
         '-map', '[vout]',
         '-map', '[aout]'
       );
@@ -645,13 +656,13 @@ export async function renderReelVideo({
       voiceError,
       templateUsed: chosenTemplate,
       musicMood: shouldMixAmbient ? musicMood : 'None',
-      backgroundUsed: hasRealBg ? (backgroundSource || backgroundKind || 'custom') : 'studio-template',
+      backgroundUsed: hasRealBg ? (backgroundSource || backgroundKind || 'custom') : 'animated-gradient',
       srtContent,
       durationSec: Number(totalDuration.toFixed(2)),
       resolution: `${width}x${height}`,
       fps,
       sizeBytes: stat.size,
-      engine: hasRealBg ? 'ffmpeg-studio-broll-v3' : 'ffmpeg-studio-v2',
+      engine: hasRealBg ? 'ffmpeg-studio-broll-v3' : 'ffmpeg-studio-gradient-v3',
     };
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});

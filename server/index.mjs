@@ -331,6 +331,7 @@ app.post('/api/videos/render', async (req, res) => {
     let resolvedBgPath = null;
     let resolvedBgKind = null;
     let resolvedBgSource = null;
+    let backgroundNote = null;
 
     if (backgroundMediaUrl && String(backgroundMediaUrl).startsWith('/media/backgrounds/')) {
       const safeName = path.basename(String(backgroundMediaUrl));
@@ -342,7 +343,7 @@ app.post('/api/videos/render', async (req, res) => {
         resolvedBgKind = backgroundKind || (isImg ? 'image' : 'video');
         resolvedBgSource = resolvedBgKind === 'image' ? 'uploaded-photo' : 'uploaded-video';
       } catch {
-        // fallback cleanly
+        backgroundNote = 'Uploaded background file was not found (Render free tier resets disk on sleep) — used animated gradient.';
       }
     } else if (stockClipUrl) {
       const tmpBgDir = path.join(MEDIA_ROOT, 'backgrounds');
@@ -354,33 +355,45 @@ app.post('/api/videos/render', async (req, res) => {
         resolvedBgKind = 'video';
         resolvedBgSource = stockClipUrl.includes('pexels') ? 'pexels-stock' : 'pixabay-stock';
       } catch (err) {
-        console.warn('[Stock] Selected clip download failed, falling back to studio template:', err.message);
+        backgroundNote = `Selected clip failed (${err.message}) — used animated gradient.`;
+        console.warn('[Stock] Selected clip download failed:', err.message);
         await fs.rm(tempStockFile, { force: true }).catch(() => {});
         tempStockFile = null;
       }
-    } else if (useStockBackground && getStockConfig().configured) {
-      try {
-        const search = await searchStockVideos({
-          query: stockQuery || '',
-          niche: account.niche || '',
-          title: reel.title || '',
-          count: 4,
-        });
-        const clip = search.clips?.[0];
-        if (clip?.videoUrl) {
-          const tmpBgDir = path.join(MEDIA_ROOT, 'backgrounds');
-          await fs.mkdir(tmpBgDir, { recursive: true });
-          tempStockFile = path.join(tmpBgDir, `tmp_auto_${Date.now()}.mp4`);
-          await downloadStockClipToFile(clip.videoUrl, tempStockFile);
-          resolvedBgPath = tempStockFile;
-          resolvedBgKind = 'video';
-          resolvedBgSource = `${clip.provider}-auto`;
-        }
-      } catch (err) {
-        console.warn('[Stock] Auto stock fetch failed, falling back to studio template:', err.message);
-        if (tempStockFile) {
-          await fs.rm(tempStockFile, { force: true }).catch(() => {});
-          tempStockFile = null;
+    } else if (useStockBackground) {
+      if (!getStockConfig().configured) {
+        backgroundNote = 'No PIXABAY_API_KEY / PEXELS_API_KEY detected on server — used animated gradient.';
+      } else {
+        try {
+          const search = await searchStockVideos({
+            query: stockQuery || '',
+            niche: account.niche || '',
+            title: reel.title || '',
+            count: 5,
+          });
+          const clip = search.clips?.[0];
+          if (clip?.videoUrl) {
+            const tmpBgDir = path.join(MEDIA_ROOT, 'backgrounds');
+            await fs.mkdir(tmpBgDir, { recursive: true });
+            tempStockFile = path.join(tmpBgDir, `tmp_auto_${Date.now()}.mp4`);
+            await downloadStockClipToFile(clip.videoUrl, tempStockFile);
+            resolvedBgPath = tempStockFile;
+            resolvedBgKind = 'video';
+            resolvedBgSource = `${clip.provider}-auto`;
+            console.log(`[Stock] Loaded ${clip.provider} clip (${clip.title}) for query "${search.query}"`);
+          } else {
+            backgroundNote = search.errors?.length
+              ? `Stock API error (${search.errors[0]}) — used animated gradient.`
+              : `No stock clip returned for "${search.query}" — used animated gradient.`;
+            console.warn('[Stock]', backgroundNote);
+          }
+        } catch (err) {
+          backgroundNote = `Auto stock fetch failed (${err.message}) — used animated gradient.`;
+          console.warn('[Stock] Auto stock fetch failed:', err.message);
+          if (tempStockFile) {
+            await fs.rm(tempStockFile, { force: true }).catch(() => {});
+            tempStockFile = null;
+          }
         }
       }
     }
@@ -414,7 +427,7 @@ app.post('/api/videos/render', async (req, res) => {
       };
       await writeDb(db);
     }
-    res.json({ ok: true, ...rendered });
+    res.json({ ok: true, ...rendered, backgroundNote });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   } finally {
@@ -648,7 +661,15 @@ app.use(async (req, res, next) => {
 });
 
 const PORT = Number(process.env.PORT) || 3001;
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`[REEL FACTORY AI] Server running on http://localhost:${PORT}`);
+const server = app.listen(PORT, '0.0.0.0', () => {
+  console.log(`[REEL FACTORY AI] Listening on 0.0.0.0:${PORT}`);
   console.log(`[REEL FACTORY AI] Approval Gate: STRICTLY ENFORCED (HTTP 403 unless explicitly approved)`);
 });
+
+function gracefulShutdown(signal) {
+  console.log(`[REEL FACTORY AI] Received ${signal} — shutting down cleanly.`);
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 5000).unref();
+}
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));

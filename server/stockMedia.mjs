@@ -5,11 +5,11 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 const NICHE_QUERIES = {
-  'Luxury Lifestyle': 'luxury minimalist architecture dark',
-  Motivation: 'mountain sunrise runner silhouette',
-  'AI and Technology': 'abstract futuristic technology dark',
-  'Business and Finance': 'city skyline night business',
-  'Facts and Knowledge': 'galaxy earth ocean nature',
+  'Luxury Lifestyle': 'luxury car',
+  Motivation: 'sunrise mountain',
+  'AI and Technology': 'technology',
+  'Business and Finance': 'city night',
+  'Facts and Knowledge': 'space earth',
 };
 
 const ALLOWED_MEDIA_HOSTS = [
@@ -41,9 +41,9 @@ export function getDefaultQueryForNiche(niche = '', title = '') {
     .replace(/[^a-z0-9\s]/g, ' ')
     .split(/\s+/)
     .filter((w) => w.length > 3 && !['this', 'that', 'with', 'from', 'your', 'about', 'what', 'when', 'how', 'why'].includes(w))
-    .slice(0, 3)
+    .slice(0, 2)
     .join(' ');
-  return cleanTitle || 'abstract dark minimal background';
+  return cleanTitle || 'abstract';
 }
 
 export function isAllowedStockUrl(rawUrl) {
@@ -61,19 +61,22 @@ async function searchPixabayVideos(query, count = 6) {
   if (!key) return [];
   const url = `https://pixabay.com/api/videos/?${new URLSearchParams({
     key,
-    q: String(query || 'technology').slice(0, 90),
-    per_page: String(Math.max(3, Math.min(12, count))),
+    q: String(query || 'technology').slice(0, 60),
+    per_page: String(Math.max(4, Math.min(12, count))),
     safesearch: 'true',
-    video_type: 'film',
   })}`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
-  if (!res.ok) throw new Error(`Pixabay HTTP ${res.status}`);
+  const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
+  if (!res.ok) {
+    const txt = await res.text().catch(() => '');
+    throw new Error(`Pixabay HTTP ${res.status}${txt ? `: ${txt.slice(0, 80)}` : ''}`);
+  }
   const data = await res.json();
   return (Array.isArray(data.hits) ? data.hits : []).map((hit) => {
     const v = hit.videos || {};
-    // Pick medium/small <= 1280px so Render 512MB stays super fast & safe
-    const picked = (v.medium?.url && v.medium.size <= 18_000_000 ? v.medium : null)
+    // Pick medium/small <= 1280px so Render 512MB stays fast & safe
+    const picked = (v.medium?.url && (!v.medium.size || v.medium.size <= 19_000_000) ? v.medium : null)
       || (v.small?.url ? v.small : null)
+      || (v.tiny?.url ? v.tiny : null)
       || (v.large?.url ? v.large : null);
     if (!picked?.url) return null;
     const isPortrait = (picked.height || 0) >= (picked.width || 1);
@@ -87,7 +90,7 @@ async function searchPixabayVideos(query, count = 6) {
       height: Number(picked.height) || 0,
       isPortrait,
       videoUrl: picked.url,
-      thumbnailUrl: v.small?.thumbnail || v.medium?.thumbnail || hit.userImageURL || '',
+      thumbnailUrl: picked.thumbnail || v.small?.thumbnail || v.medium?.thumbnail || hit.userImageURL || '',
       pageUrl: hit.pageURL || 'https://pixabay.com/videos/',
       license: 'Pixabay Content License (Free)',
     };
@@ -98,21 +101,20 @@ async function searchPexelsVideos(query, count = 6) {
   const key = process.env.PEXELS_API_KEY;
   if (!key) return [];
   const url = `https://api.pexels.com/videos/search?${new URLSearchParams({
-    query: String(query || 'technology').slice(0, 90),
-    per_page: String(Math.max(3, Math.min(12, count))),
+    query: String(query || 'technology').slice(0, 60),
+    per_page: String(Math.max(4, Math.min(12, count))),
     orientation: 'portrait',
     size: 'medium',
   })}`;
   const res = await fetch(url, {
     headers: { Authorization: key },
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(12000),
   });
   if (!res.ok) throw new Error(`Pexels HTTP ${res.status}`);
   const data = await res.json();
   return (Array.isArray(data.videos) ? data.videos : []).map((vid) => {
     const files = (Array.isArray(vid.video_files) ? vid.video_files : [])
       .filter((f) => f.file_type === 'video/mp4' && f.link);
-    // Prefer portrait HD (<= 1280px wide) to avoid huge 4K downloads on 512MB RAM
     files.sort((a, b) => {
       const aScore = (a.width <= 1080 ? 100 : 0) + (a.height >= a.width ? 50 : 0) + (a.width >= 540 ? 20 : 0);
       const bScore = (b.width <= 1080 ? 100 : 0) + (b.height >= b.width ? 50 : 0) + (b.width >= 540 ? 20 : 0);
@@ -139,39 +141,56 @@ async function searchPexelsVideos(query, count = 6) {
 
 export async function searchStockVideos({ query, niche = '', title = '', count = 6 }) {
   const cfg = getStockConfig();
-  const effectiveQuery = String(query || '').trim() || getDefaultQueryForNiche(niche, title);
+  const primaryQuery = String(query || '').trim() || getDefaultQueryForNiche(niche, title);
   if (!cfg.configured) {
     return {
       configured: false,
-      query: effectiveQuery,
+      query: primaryQuery,
       providers: [],
       clips: [],
       message: 'Add free PIXABAY_API_KEY or PEXELS_API_KEY in Render Environment to search moving HD B-roll clips, or upload your own MP4/JPG.',
     };
   }
 
+  // Try user/niche query first, then single-word & universal cinematic fallbacks so Pixabay never returns 0 blank clips
+  const candidateQueries = Array.from(
+    new Set(
+      [
+        primaryQuery,
+        primaryQuery.split(/\s+/)[0],
+        'city',
+        'abstract',
+      ].filter((q) => q && q.length >= 2)
+    )
+  );
+
   const errors = [];
-  const results = [];
-  if (cfg.pexels) {
-    try {
-      results.push(...await searchPexelsVideos(effectiveQuery, count));
-    } catch (err) {
-      errors.push(err.message);
+  let results = [];
+  let usedQuery = primaryQuery;
+
+  for (const qTry of candidateQueries) {
+    usedQuery = qTry;
+    if (cfg.pexels) {
+      try {
+        results.push(...await searchPexelsVideos(qTry, count));
+      } catch (err) {
+        errors.push(err.message);
+      }
     }
-  }
-  if (cfg.pixabay) {
-    try {
-      results.push(...await searchPixabayVideos(effectiveQuery, count));
-    } catch (err) {
-      errors.push(err.message);
+    if (cfg.pixabay) {
+      try {
+        results.push(...await searchPixabayVideos(qTry, count));
+      } catch (err) {
+        errors.push(err.message);
+      }
     }
+    if (results.length > 0) break;
   }
 
-  // Prefer vertical portrait clips first
   results.sort((a, b) => Number(b.isPortrait) - Number(a.isPortrait));
   return {
     configured: true,
-    query: effectiveQuery,
+    query: usedQuery,
     providers: cfg.providers,
     clips: results.slice(0, 12),
     errors: errors.length > 0 ? errors : undefined,

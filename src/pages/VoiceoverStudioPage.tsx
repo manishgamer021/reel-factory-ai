@@ -161,7 +161,7 @@ export function VoiceoverStudioPage() {
             Natural Voiceover Studio (₹0)
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Automatic free waterfall: <strong className="text-slate-200">gTTS (Hindi/Indian English)</strong> → <code className="text-slate-300">edge-tts</code> → <code className="text-slate-300">espeak-ng</code> fallback, or upload your own MP3/WAV recording.
+            Priority waterfall: <strong className="text-emerald-300">Gemini 3.8 Studio TTS</strong> (if key set) → <strong className="text-slate-200">edge-tts Neural</strong> → <code className="text-slate-300">gTTS</code> → <code className="text-slate-300">espeak-ng</code>, or upload your own MP3/WAV.
           </p>
         </div>
         <select

@@ -146,14 +146,19 @@ export function VideoProductionPage() {
         voiceoverUrl: res.voiceoverUrl || reel.voiceoverUrl,
         srtContent: res.srtContent,
       });
+      if (res.backgroundNote) {
+        setStockNote(res.backgroundNote);
+      } else if (res.backgroundUsed && res.backgroundUsed !== 'animated-gradient') {
+        setStockNote(`Background used: ${res.backgroundUsed}`);
+      }
       if (includeVoiceover && !res.hasVoiceover) {
         notify(`Video rendered, but voiceover failed (${res.voiceError || 'TTS unavailable'}).`, 'warning');
       } else {
         const audioTag = res.hasVoiceover
           ? `${res.voiceEngine || 'voice'}${res.hasAmbientMusic ? ` + ${res.musicMood}` : ''}`
           : (res.hasAmbientMusic ? `${res.musicMood} only` : 'silent');
-        const bgTag = res.backgroundUsed && res.backgroundUsed !== 'studio-template' ? ` · BG: ${res.backgroundUsed}` : '';
-        notify(`Rendered ${res.resolution} ${res.fps || 30}fps MP4 (${audioTag}${bgTag}, ${(res.sizeBytes / 1024).toFixed(0)} KB)`, 'success');
+        const bgTag = res.backgroundUsed ? ` · BG: ${res.backgroundUsed}` : '';
+        notify(`Rendered ${res.resolution} ${res.fps || 30}fps MP4 (${audioTag}${bgTag}, ${(res.sizeBytes / 1024).toFixed(0)} KB)`, res.backgroundNote ? 'warning' : 'success');
       }
     } catch (err) {
       notify((err as Error).message || 'FFmpeg render failed — try 720×1280 resolution.', 'error');
