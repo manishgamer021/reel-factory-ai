@@ -9,6 +9,12 @@ import { readDb, writeDb, assertApprovedForPublish } from './store.mjs';
 import { generateIdeas, generateReelDraft, buildQualityScore, fingerprint } from './aiEngine.mjs';
 import { checkTtsAvailable, synthesizeVoiceover, saveUploadedVoice } from './voiceEngine.mjs';
 import { checkFfmpegAvailable, renderReelVideo, buildSrt } from './videoEngine.mjs';
+import {
+  getStockConfig,
+  searchStockVideos,
+  downloadStockClipToFile,
+  saveUploadedBackground,
+} from './stockMedia.mjs';
 import { getMetaConfig, buildOAuthUrl, exchangeCodeForToken, publishReelContainer } from './instagramClient.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -18,7 +24,7 @@ const DIST_DIR = path.join(PROJECT_ROOT, 'dist');
 
 const app = express();
 app.use(cors());
-app.use(express.json({ limit: '15mb' }));
+app.use(express.json({ limit: '22mb' }));
 app.use('/media', express.static(MEDIA_ROOT));
 
 // Keep OAuth CSRF states in memory
@@ -51,6 +57,7 @@ app.get('/api/status', async (_req, res) => {
     ffmpeg,
     tts,
     meta,
+    stockMedia: getStockConfig(),
     supabaseConfigured,
     storageBackend: supabaseConfigured ? 'supabase' : 'local_json',
     approvalGateEnforced: true,
@@ -261,7 +268,34 @@ app.post('/api/voice/upload', async (req, res) => {
   }
 });
 
-// ---- Video Production (Real FFmpeg Studio v2 30fps CRF20 MP4 + Thumbnail + SRT) ----
+// ---- Stock Video B-Roll & Custom Background Upload (Pixabay / Pexels / User Upload) ----
+app.get('/api/media/stock', async (req, res) => {
+  try {
+    const q = String(req.query.q || '');
+    const niche = String(req.query.niche || '');
+    const title = String(req.query.title || '');
+    const count = Number(req.query.count) || 6;
+    const result = await searchStockVideos({ query: q, niche, title, count });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ configured: getStockConfig().configured, clips: [], error: err.message });
+  }
+});
+
+app.post('/api/media/upload-bg', async (req, res) => {
+  try {
+    const { base64Data, originalName = 'bg.mp4', reelId = 'custom' } = req.body || {};
+    if (!base64Data) return res.status(400).json({ ok: false, error: 'Background file data is required.' });
+    const bgDir = path.join(MEDIA_ROOT, 'backgrounds');
+    const fileBase = `${String(reelId).replace(/[^a-zA-Z0-9_-]/g, '')}_bg_${Date.now()}`;
+    const result = await saveUploadedBackground({ base64Data, originalName, bgDir, fileBase });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// ---- Video Production (Real FFmpeg Studio v3 30fps MP4 + B-Roll + Thumbnail + SRT) ----
 app.post('/api/videos/render', async (req, res) => {
   if (renderInProgress) {
     return res.status(429).json({
@@ -270,6 +304,7 @@ app.post('/api/videos/render', async (req, res) => {
     });
   }
   renderInProgress = true;
+  let tempStockFile = null;
   try {
     const db = await readDb();
     const {
@@ -282,10 +317,73 @@ app.post('/api/videos/render', async (req, res) => {
       existingVoiceUrl = null,
       templateId = null,
       voiceConfig = {},
+      useStockBackground = false,
+      stockClipUrl = null,
+      stockQuery = null,
+      backgroundMediaUrl = null,
+      backgroundKind = null,
     } = req.body || {};
     const reel = reelPayload || db.reels.find((r) => r.id === req.body?.reelId);
     if (!reel) return res.status(400).json({ error: 'Reel data is required to render.' });
     const account = accountPayload || db.accounts.find((a) => a.id === reel.accountId) || { name: 'Reel Factory', username: '@reelfactory', primaryColor: '#f59e0b', secondaryColor: '#0b0e14', accentColor: '#10b981' };
+
+    // Resolve background media (Priority: uploaded local bg -> selected stock clip -> auto stock search -> studio template)
+    let resolvedBgPath = null;
+    let resolvedBgKind = null;
+    let resolvedBgSource = null;
+
+    if (backgroundMediaUrl && String(backgroundMediaUrl).startsWith('/media/backgrounds/')) {
+      const safeName = path.basename(String(backgroundMediaUrl));
+      const candidate = path.join(MEDIA_ROOT, 'backgrounds', safeName);
+      try {
+        await fs.access(candidate);
+        resolvedBgPath = candidate;
+        const isImg = /\.(jpg|jpeg|png|webp)$/i.test(safeName);
+        resolvedBgKind = backgroundKind || (isImg ? 'image' : 'video');
+        resolvedBgSource = resolvedBgKind === 'image' ? 'uploaded-photo' : 'uploaded-video';
+      } catch {
+        // fallback cleanly
+      }
+    } else if (stockClipUrl) {
+      const tmpBgDir = path.join(MEDIA_ROOT, 'backgrounds');
+      await fs.mkdir(tmpBgDir, { recursive: true });
+      tempStockFile = path.join(tmpBgDir, `tmp_stock_${Date.now()}.mp4`);
+      try {
+        await downloadStockClipToFile(stockClipUrl, tempStockFile);
+        resolvedBgPath = tempStockFile;
+        resolvedBgKind = 'video';
+        resolvedBgSource = stockClipUrl.includes('pexels') ? 'pexels-stock' : 'pixabay-stock';
+      } catch (err) {
+        console.warn('[Stock] Selected clip download failed, falling back to studio template:', err.message);
+        await fs.rm(tempStockFile, { force: true }).catch(() => {});
+        tempStockFile = null;
+      }
+    } else if (useStockBackground && getStockConfig().configured) {
+      try {
+        const search = await searchStockVideos({
+          query: stockQuery || '',
+          niche: account.niche || '',
+          title: reel.title || '',
+          count: 4,
+        });
+        const clip = search.clips?.[0];
+        if (clip?.videoUrl) {
+          const tmpBgDir = path.join(MEDIA_ROOT, 'backgrounds');
+          await fs.mkdir(tmpBgDir, { recursive: true });
+          tempStockFile = path.join(tmpBgDir, `tmp_auto_${Date.now()}.mp4`);
+          await downloadStockClipToFile(clip.videoUrl, tempStockFile);
+          resolvedBgPath = tempStockFile;
+          resolvedBgKind = 'video';
+          resolvedBgSource = `${clip.provider}-auto`;
+        }
+      } catch (err) {
+        console.warn('[Stock] Auto stock fetch failed, falling back to studio template:', err.message);
+        if (tempStockFile) {
+          await fs.rm(tempStockFile, { force: true }).catch(() => {});
+          tempStockFile = null;
+        }
+      }
+    }
 
     const rendered = await renderReelVideo({
       reel,
@@ -298,6 +396,9 @@ app.post('/api/videos/render', async (req, res) => {
       existingVoiceUrl: existingVoiceUrl || reel.voiceoverUrl || null,
       templateId: templateId || reel.templateId || 'kinetic-obsidian',
       voiceConfig,
+      backgroundMediaPath: resolvedBgPath,
+      backgroundKind: resolvedBgKind,
+      backgroundSource: resolvedBgSource,
     });
 
     // Save asset URLs back to DB if reel exists
@@ -317,6 +418,9 @@ app.post('/api/videos/render', async (req, res) => {
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   } finally {
+    if (tempStockFile) {
+      await fs.rm(tempStockFile, { force: true }).catch(() => {});
+    }
     renderInProgress = false;
   }
 });

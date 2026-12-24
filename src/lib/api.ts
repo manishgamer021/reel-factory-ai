@@ -1,4 +1,4 @@
-import type { InstagramAccount, Reel, ReelFormat, ReelIdea, ServerStatus } from '../types';
+import type { InstagramAccount, Reel, ReelFormat, ReelIdea, ServerStatus, StockClip } from '../types';
 
 async function safeJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -83,6 +83,44 @@ export async function apiUploadVoice(payload: {
   });
 }
 
+export async function apiSearchStock(payload: {
+  q?: string;
+  niche?: string;
+  title?: string;
+  count?: number;
+}) {
+  const params = new URLSearchParams();
+  if (payload.q) params.set('q', payload.q);
+  if (payload.niche) params.set('niche', payload.niche);
+  if (payload.title) params.set('title', payload.title);
+  if (payload.count) params.set('count', String(payload.count));
+  return safeJson<{
+    configured: boolean;
+    query: string;
+    providers: string[];
+    clips: StockClip[];
+    message?: string;
+    errors?: string[];
+  }>(`/api/media/stock?${params.toString()}`);
+}
+
+export async function apiUploadBackground(payload: {
+  base64Data: string;
+  originalName: string;
+  reelId: string;
+}) {
+  return safeJson<{
+    ok: boolean;
+    backgroundUrl: string;
+    fileName: string;
+    kind: 'video' | 'image';
+    sizeBytes: number;
+  }>('/api/media/upload-bg', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function apiRenderVideo(payload: {
   reel: Reel;
   account: InstagramAccount;
@@ -92,6 +130,11 @@ export async function apiRenderVideo(payload: {
   useSavedVoiceover?: boolean;
   existingVoiceUrl?: string | null;
   templateId?: string;
+  useStockBackground?: boolean;
+  stockClipUrl?: string | null;
+  stockQuery?: string | null;
+  backgroundMediaUrl?: string | null;
+  backgroundKind?: 'video' | 'image' | null;
   voiceConfig?: {
     voice?: string;
     speed?: number;
@@ -112,6 +155,7 @@ export async function apiRenderVideo(payload: {
     voiceError?: string | null;
     templateUsed?: string;
     musicMood?: string;
+    backgroundUsed?: string;
     srtContent: string;
     durationSec: number;
     resolution: string;

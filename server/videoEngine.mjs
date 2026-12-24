@@ -169,6 +169,9 @@ export async function renderReelVideo({
   existingVoiceUrl = null,
   voiceConfig = {},
   templateId = null,
+  backgroundMediaPath = null,
+  backgroundKind = null,
+  backgroundSource = null,
 }) {
   const ff = await checkFfmpegAvailable();
   if (!ff.available) {
@@ -518,12 +521,53 @@ export async function renderReelVideo({
     }
 
     const mp4Path = path.join(videoDir, `${fileBase}.mp4`);
-    const args = [
-      '-y',
-      '-f', 'lavfi',
-      '-i', `color=c=${bgHex}:s=${width}x${height}:r=${fps}:d=${totalDuration.toFixed(2)}`,
-    ];
+    let hasRealBg = false;
+    const args = ['-y'];
+    let preFilters = [];
 
+    if (backgroundMediaPath) {
+      try {
+        await fs.access(backgroundMediaPath);
+        if (backgroundKind === 'image') {
+          const frames = Math.max(60, Math.ceil(totalDuration * fps));
+          args.push('-i', backgroundMediaPath);
+          preFilters = [
+            `scale=${width * 2}:${height * 2}:force_original_aspect_ratio=increase`,
+            `crop=${width * 2}:${height * 2}`,
+            // Silky slow Ken Burns zoom-in capped cleanly at 1.14x
+            `zoompan=z='min(zoom+0.00045,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${width}x${height}:fps=${fps}`,
+            'setsar=1',
+            // Dark cinematic scrim so white captions pop crisply over bright photos
+            'drawbox=x=0:y=0:w=iw:h=ih:color=0x000000@0.48:t=fill',
+          ];
+          hasRealBg = true;
+        } else {
+          // Moving stock/uploaded video: strip source audio, loop seamlessly, crop center 9:16
+          args.push('-stream_loop', '-1', '-an', '-i', backgroundMediaPath);
+          preFilters = [
+            `scale=${width}:${height}:force_original_aspect_ratio=increase`,
+            `crop=${width}:${height}`,
+            'setsar=1',
+            `fps=${fps}`,
+            // Dark cinematic scrim + gentle saturation tone match
+            'eq=contrast=1.06:brightness=-0.04:saturation=0.92',
+            'drawbox=x=0:y=0:w=iw:h=ih:color=0x000000@0.48:t=fill',
+          ];
+          hasRealBg = true;
+        }
+      } catch {
+        hasRealBg = false;
+      }
+    }
+
+    if (!hasRealBg) {
+      args.push(
+        '-f', 'lavfi',
+        '-i', `color=c=${bgHex}:s=${width}x${height}:r=${fps}:d=${totalDuration.toFixed(2)}`
+      );
+    }
+
+    const allVideoFilters = [...preFilters, ...filters].join(',');
     const ambientExpr = shouldMixAmbient ? buildAmbientExpr(musicMood, totalDuration.toFixed(2)) : null;
 
     if (voiceWavPath && ambientExpr) {
@@ -532,7 +576,7 @@ export async function renderReelVideo({
         '-f', 'lavfi',
         '-i', ambientExpr,
         '-filter_complex',
-        `[0:v]${filters.join(',')}[vout];` +
+        `[0:v]${allVideoFilters}[vout];` +
           `[2:a]aformat=sample_rates=44100:channel_layouts=stereo,lowpass=f=1200,volume=0.38[amb];` +
           `[1:a]aformat=sample_rates=44100:channel_layouts=stereo,apad=whole_dur=${totalDuration.toFixed(2)},volume=2.1,alimiter=limit=0.95[vo];` +
           `[vo][amb]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]`,
@@ -543,7 +587,7 @@ export async function renderReelVideo({
       args.push(
         '-i', voiceWavPath,
         '-filter_complex',
-        `[0:v]${filters.join(',')}[vout];` +
+        `[0:v]${allVideoFilters}[vout];` +
           `[1:a]aformat=sample_rates=44100:channel_layouts=stereo,apad=whole_dur=${totalDuration.toFixed(2)},volume=2.1,alimiter=limit=0.95[aout]`,
         '-map', '[vout]',
         '-map', '[aout]'
@@ -553,19 +597,19 @@ export async function renderReelVideo({
         '-f', 'lavfi',
         '-i', ambientExpr,
         '-filter_complex',
-        `[0:v]${filters.join(',')}[vout];[1:a]aformat=sample_rates=44100:channel_layouts=stereo,lowpass=f=1200,volume=0.85[aout]`,
+        `[0:v]${allVideoFilters}[vout];[1:a]aformat=sample_rates=44100:channel_layouts=stereo,lowpass=f=1200,volume=0.85[aout]`,
         '-map', '[vout]',
         '-map', '[aout]'
       );
     } else {
-      args.push('-vf', filters.join(','));
+      args.push('-vf', allVideoFilters);
     }
 
     args.push(
       '-threads', '1',
       '-c:v', 'libx264',
       '-preset', 'veryfast',
-      '-crf', '20',
+      '-crf', hasRealBg ? '21' : '20',
       '-pix_fmt', 'yuv420p',
       '-movflags', '+faststart',
       '-c:a', 'aac',
@@ -601,12 +645,13 @@ export async function renderReelVideo({
       voiceError,
       templateUsed: chosenTemplate,
       musicMood: shouldMixAmbient ? musicMood : 'None',
+      backgroundUsed: hasRealBg ? (backgroundSource || backgroundKind || 'custom') : 'studio-template',
       srtContent,
       durationSec: Number(totalDuration.toFixed(2)),
       resolution: `${width}x${height}`,
       fps,
       sizeBytes: stat.size,
-      engine: 'ffmpeg-studio-v2',
+      engine: hasRealBg ? 'ffmpeg-studio-broll-v3' : 'ffmpeg-studio-v2',
     };
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});

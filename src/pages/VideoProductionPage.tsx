@@ -8,11 +8,16 @@ import {
   Subtitles,
   Sparkles,
   Image as ImageIcon,
+  Film,
+  Search,
+  Upload,
+  X,
 } from 'lucide-react';
+import type { StockClip } from '../types';
 import { useApp } from '../store/AppContext';
 import { VIDEO_TEMPLATES } from '../data/seedData';
 import { ReelPreview } from '../components/ReelPreview';
-import { apiRenderVideo } from '../lib/api';
+import { apiRenderVideo, apiSearchStock, apiUploadBackground } from '../lib/api';
 import {
   generateFfmpegCliScript,
   generateThumbnailDataUrl,
@@ -48,6 +53,71 @@ export function VideoProductionPage() {
   const [progress, setProgress] = useState<number | null>(null);
   const [browserVideoUrl, setBrowserVideoUrl] = useState<string | null>(null);
 
+  // Stock B-Roll & Custom Background state
+  const [useStockAuto, setUseStockAuto] = useState(true);
+  const [stockQuery, setStockQuery] = useState('');
+  const [searchingStock, setSearchingStock] = useState(false);
+  const [stockClips, setStockClips] = useState<StockClip[]>([]);
+  const [selectedClip, setSelectedClip] = useState<StockClip | null>(null);
+  const [stockNote, setStockNote] = useState<string | null>(null);
+  const [uploadingBg, setUploadingBg] = useState(false);
+  const [uploadedBg, setUploadedBg] = useState<{ url: string; kind: 'video' | 'image'; name: string } | null>(null);
+
+  const handleSearchStock = async () => {
+    if (!reel || !account) return;
+    setSearchingStock(true);
+    setStockNote(null);
+    try {
+      const res = await apiSearchStock({
+        q: stockQuery.trim(),
+        niche: account.niche,
+        title: reel.title,
+        count: 6,
+      });
+      setStockClips(res.clips || []);
+      if (!res.configured) {
+        setStockNote(res.message || 'Add free PIXABAY_API_KEY or PEXELS_API_KEY on Render Environment to enable stock search.');
+      } else if ((res.clips || []).length === 0) {
+        setStockNote(`No clips found for "${res.query}". Try a simpler keyword like "city night" or "technology".`);
+      } else {
+        setStockNote(`Found ${res.clips.length} copyright-safe clips (${res.providers.join(' + ')}) for "${res.query}".`);
+      }
+    } catch (err) {
+      setStockNote((err as Error).message || 'Could not search stock clips.');
+    } finally {
+      setSearchingStock(false);
+    }
+  };
+
+  const handleUploadBg = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !reel) return;
+    if (file.size > 15 * 1024 * 1024) {
+      notify('Background file must be under 15 MB (free-tier safe).', 'error');
+      return;
+    }
+    setUploadingBg(true);
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const res = await apiUploadBackground({
+          base64Data: String(reader.result || ''),
+          originalName: file.name,
+          reelId: reel.id,
+        });
+        setUploadedBg({ url: res.backgroundUrl, kind: res.kind, name: file.name });
+        setSelectedClip(null);
+        notify(`Uploaded ${res.kind} background "${file.name}" — ready for render!`, 'success');
+      } catch (err) {
+        notify((err as Error).message || 'Background upload failed.', 'error');
+      } finally {
+        setUploadingBg(false);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleFfmpegRender = async () => {
     if (!reel || !account) return;
     setRendering(true);
@@ -63,6 +133,11 @@ export function VideoProductionPage() {
         existingVoiceUrl: reel.voiceoverUrl || null,
         templateId: reel.templateId,
         voiceConfig: reel.voiceoverConfig,
+        useStockBackground: useStockAuto && !uploadedBg && !selectedClip,
+        stockClipUrl: !uploadedBg && selectedClip ? selectedClip.videoUrl : null,
+        stockQuery: stockQuery.trim() || null,
+        backgroundMediaUrl: uploadedBg?.url || null,
+        backgroundKind: uploadedBg?.kind || null,
       });
       createOrUpdateReel({
         ...reel,
@@ -77,7 +152,8 @@ export function VideoProductionPage() {
         const audioTag = res.hasVoiceover
           ? `${res.voiceEngine || 'voice'}${res.hasAmbientMusic ? ` + ${res.musicMood}` : ''}`
           : (res.hasAmbientMusic ? `${res.musicMood} only` : 'silent');
-        notify(`Rendered ${res.resolution} ${res.fps || 30}fps MP4 (${audioTag}, ${(res.sizeBytes / 1024).toFixed(0)} KB)`, 'success');
+        const bgTag = res.backgroundUsed && res.backgroundUsed !== 'studio-template' ? ` · BG: ${res.backgroundUsed}` : '';
+        notify(`Rendered ${res.resolution} ${res.fps || 30}fps MP4 (${audioTag}${bgTag}, ${(res.sizeBytes / 1024).toFixed(0)} KB)`, 'success');
       }
     } catch (err) {
       notify((err as Error).message || 'FFmpeg render failed — try 720×1280 resolution.', 'error');
@@ -119,10 +195,10 @@ export function VideoProductionPage() {
         <div>
           <h2 className="text-base font-bold text-white flex items-center gap-2">
             <Clapperboard className="h-4.5 w-4.5 text-amber-400" />
-            9:16 Automated Video Production Studio
+            9:16 Studio Video Production (30 fps)
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Vertical 1080×1920 MP4 output via server FFmpeg, plus browser Canvas exporter & SRT/FFmpeg script fallbacks.
+            Moving HD stock B-roll (Pixabay/Pexels), photo Ken Burns zoom, or animated studio templates + Hindi/English voiceover.
           </p>
         </div>
         <select
@@ -135,7 +211,7 @@ export function VideoProductionPage() {
         >
           {filtered.map((r) => (
             <option key={r.id} value={r.id}>
-              {accounts.find((a) => a.id === r.accountId)?.name}: {r.title.slice(0, 32)}
+              {accounts.find((a) => a.id === r.accountId)?.name} — {r.title}
             </option>
           ))}
         </select>
@@ -158,7 +234,7 @@ export function VideoProductionPage() {
                   className="btn-emerald w-full inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-sm"
                 >
                   <Download className="h-4 w-4" />
-                  Download {reel.videoUrl ? '1080×1920 MP4' : '9:16 WebM'}
+                  Download {reel.videoUrl ? '9:16 MP4' : '9:16 WebM'}
                 </a>
                 {browserVideoUrl && !reel.videoUrl && (
                   <video src={browserVideoUrl} controls className="w-full max-h-64 rounded-xl border border-white/10" />
@@ -169,6 +245,140 @@ export function VideoProductionPage() {
 
           {/* Controls Column */}
           <div className="lg:col-span-7 space-y-4">
+            {/* Moving HD B-Roll / Background Card */}
+            <div className="studio-card rounded-2xl p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                  <Film className="h-3.5 w-3.5 text-sky-400" />
+                  Background Visual (Moving B-Roll / Photo)
+                </h3>
+                <span className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                  serverStatus.stockMedia?.configured
+                    ? 'border-emerald-400/30 bg-emerald-500/15 text-emerald-300'
+                    : 'border-amber-400/30 bg-amber-500/15 text-amber-300'
+                }`}>
+                  {serverStatus.stockMedia?.configured
+                    ? `FREE STOCK: ${serverStatus.stockMedia.providers.join(' + ')}`
+                    : 'NO STOCK KEY — UPLOAD OR TEMPLATE'}
+                </span>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  value={stockQuery}
+                  onChange={(e) => setStockQuery(e.target.value)}
+                  placeholder={`Search clip (default: ${account.niche})`}
+                  className="studio-input flex-1 rounded-xl px-3 py-2 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={handleSearchStock}
+                  disabled={searchingStock || !serverStatus.online}
+                  className="btn-ghost inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold shrink-0"
+                >
+                  {searchingStock ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5 text-sky-400" />}
+                  Search Clips
+                </button>
+                <label className={`btn-ghost inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold shrink-0 ${!serverStatus.online ? 'opacity-50 pointer-events-none' : ''}`}>
+                  {uploadingBg ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5 text-emerald-400" />}
+                  Upload Clip/Photo
+                  <input
+                    type="file"
+                    accept="video/mp4,video/webm,video/quicktime,image/jpeg,image/png,image/webp"
+                    onChange={handleUploadBg}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={useStockAuto}
+                  onChange={(e) => setUseStockAuto(e.target.checked)}
+                  className="accent-sky-500 h-4 w-4"
+                />
+                Auto-fetch a matching copyright-safe vertical clip if API key is configured
+              </label>
+
+              {uploadedBg && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+                  <span className="truncate">
+                    Using uploaded {uploadedBg.kind}: <strong>{uploadedBg.name}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setUploadedBg(null)}
+                    className="rounded p-1 hover:bg-white/10"
+                    aria-label="Remove uploaded background"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {selectedClip && !uploadedBg && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-400/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
+                  <span className="truncate">
+                    Selected clip: <strong>{selectedClip.title}</strong> ({selectedClip.provider} · {selectedClip.durationSec}s)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedClip(null)}
+                    className="rounded p-1 hover:bg-white/10"
+                    aria-label="Clear selected clip"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {stockNote && (
+                <p className="text-[11px] text-slate-400 leading-snug">{stockNote}</p>
+              )}
+
+              {stockClips.length > 0 && (
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 pt-1">
+                  {stockClips.map((clip) => {
+                    const active = selectedClip?.id === clip.id && !uploadedBg;
+                    return (
+                      <button
+                        key={clip.id}
+                        type="button"
+                        onClick={() => {
+                          setUploadedBg(null);
+                          setSelectedClip(active ? null : clip);
+                        }}
+                        className={`relative overflow-hidden rounded-lg border text-left transition-all ${
+                          active ? 'border-sky-400 ring-2 ring-sky-400/35' : 'border-white/10 hover:border-white/30'
+                        }`}
+                        style={{ aspectRatio: '9 / 14' }}
+                        title={`${clip.title} by ${clip.author} (${clip.license})`}
+                      >
+                        {clip.thumbnailUrl ? (
+                          <img src={clip.thumbnailUrl} alt={clip.title} className="h-full w-full object-cover" />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center bg-white/5 text-[9px] text-slate-400">
+                            {clip.provider}
+                          </div>
+                        )}
+                        <span className="absolute bottom-0 inset-x-0 bg-black/70 px-1 py-0.5 font-mono text-[9px] text-white truncate">
+                          {clip.durationSec}s · {clip.isPortrait ? '9:16' : 'HD'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {!serverStatus.stockMedia?.configured && (
+                <p className="text-[11px] text-amber-300/85 leading-snug">
+                  Tip: Get a free instant API key from <strong>pixabay.com/api/docs/</strong> and paste it as <code>PIXABAY_API_KEY</code> in Render Environment for automatic moving HD backgrounds. Meanwhile, <strong>Upload Clip/Photo</strong> works right now!
+                </p>
+              )}
+            </div>
+
+            {/* Templates & Render Controls */}
             <div className="studio-card rounded-2xl p-4 sm:p-5 space-y-4">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">Reusable Templates</h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -265,12 +475,12 @@ export function VideoProductionPage() {
                 </button>
               </div>
               <p className="text-[11px] text-slate-400">
-                For voiceover + background sound, tap <strong>Render MP4 (FFmpeg)</strong>. Browser export is visual-only (no audio track).
+                For voiceover + background sound + B-roll, tap <strong>Render MP4 (FFmpeg)</strong>. Browser export is visual-only.
               </p>
 
               {!serverStatus.ffmpeg.available && (
                 <p className="text-[11px] text-amber-300/85">
-                  Server FFmpeg is not connected right now — use <strong>Export in Browser</strong> or download the SRT + FFmpeg CLI script below.
+                  Server FFmpeg is not connected right now — use <strong>Export Silent Video</strong> or download the SRT + FFmpeg CLI script below.
                 </p>
               )}
             </div>

@@ -177,6 +177,21 @@ export interface AnalyticsEntry {
   source: 'meta_graph_api' | 'manual' | 'demo_sample';
 }
 
+export interface StockClip {
+  id: string;
+  provider: 'pixabay' | 'pexels';
+  title: string;
+  author: string;
+  durationSec: number;
+  width: number;
+  height: number;
+  isPortrait: boolean;
+  videoUrl: string;
+  thumbnailUrl: string;
+  pageUrl: string;
+  license: string;
+}
+
 export interface ServerStatus {
   online: boolean;
   zeroBudgetMode: boolean;
@@ -186,6 +201,8 @@ export interface ServerStatus {
   ffmpeg: { available: boolean; version: string | null };
   tts: { available: boolean; engine: string };
   meta: { configured: boolean; version?: string; redirectUri?: string };
+  stockMedia?: { configured: boolean; pixabay: boolean; pexels: boolean; providers: string[] };
+  storageBackend?: 'supabase' | 'local_json';
   supabaseConfigured: boolean;
   approvalGateEnforced: boolean;
 }

@@ -30,3 +30,7 @@ services:
         sync: false
       - key: META_GRAPH_VERSION
         value: v21.0
+      - key: PIXABAY_API_KEY
+        sync: false
+      - key: PEXELS_API_KEY
+        sync: false

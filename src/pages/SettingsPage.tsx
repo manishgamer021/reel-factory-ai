@@ -76,8 +76,10 @@ export function SettingsPage() {
             { name: 'Backend API Server', ok: serverStatus.online, detail: serverStatus.online ? 'Connected (/api/*)' : 'Static Browser Mode' },
             { name: 'Human Approval Gate', ok: true, detail: 'Locked on FE + BE (403)' },
             { name: 'AI Content Engine', ok: true, detail: serverStatus.geminiConfigured ? 'Gemini Free API' : 'Local Free Engine (₹0)' },
-            { name: 'FFmpeg Video Engine', ok: serverStatus.ffmpeg.available, detail: serverStatus.ffmpeg.available ? '1080×1920 MP4 Ready' : 'Canvas 9:16 Fallback' },
-            { name: 'Voiceover Engine', ok: serverStatus.tts.available, detail: serverStatus.tts.available ? 'espeak-ng WAV Ready' : 'Web Speech API Preview' },
+            { name: 'FFmpeg Video Engine', ok: serverStatus.ffmpeg.available, detail: serverStatus.ffmpeg.available ? 'Studio v3 · 30fps MP4' : 'Canvas 9:16 Fallback' },
+            { name: 'Voiceover Engine', ok: serverStatus.tts.available, detail: serverStatus.tts.available ? serverStatus.tts.engine : 'Web Speech API Preview' },
+            { name: 'Stock Video B-Roll', ok: Boolean(serverStatus.stockMedia?.configured), detail: serverStatus.stockMedia?.configured ? serverStatus.stockMedia.providers.join(' + ') : 'Add free Pixabay/Pexels key or upload' },
+            { name: 'Persistent Storage', ok: serverStatus.storageBackend === 'supabase', detail: serverStatus.storageBackend === 'supabase' ? 'Supabase DB Connected' : 'Local JSON (ephemeral on free host)' },
             { name: 'Meta Graph API', ok: serverStatus.meta.configured, detail: serverStatus.meta.configured ? 'OAuth Configured' : 'Disabled — Manual Mode' },
           ].map((item) => (
             <div key={item.name} className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-3 flex items-start gap-2.5">
