@@ -1,0 +1,76 @@
+{
+  "name": "Reel Factory AI - Daily Zero-Budget Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "schedule-daily-8am",
+      "name": "Daily 8 AM IST Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [180, 260]
+    },
+    {
+      "parameters": {
+        "url": "={{$env.REEL_FACTORY_URL}}/api/accounts",
+        "options": {}
+      },
+      "id": "fetch-accounts",
+      "name": "Fetch Instagram Accounts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [400, 260]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.REEL_FACTORY_URL}}/api/ai/generate-draft",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"accountId\": \"{{$json.id}}\",\n  \"format\": \"Educational\",\n  \"autoSaveForReview\": true\n}",
+        "options": {}
+      },
+      "id": "generate-draft",
+      "name": "Generate Idea, Script & Caption (Needs Approval)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [640, 260]
+    },
+    {
+      "parameters": {
+        "jsCode": "// SAFETY RULE: Never auto-publish from n8n.\n// All generated Reels stay in pending_review until the human owner taps APPROVE in the Approval Center.\nreturn $input.all().map(item => ({\n  json: {\n    title: item.json.reel?.title || item.json.title,\n    account: item.json.reel?.accountId || item.json.accountId,\n    approvalStatus: 'pending_review',\n    reminder: 'Open Reel Factory AI on Android -> Approval Center to review and APPROVE.'\n  }\n}));"
+      },
+      "id": "approval-guard",
+      "name": "Human Approval Guard (Never Auto-Publish)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 260]
+    }
+  ],
+  "connections": {
+    "Daily 8 AM IST Trigger": {
+      "main": [[{ "node": "Fetch Instagram Accounts", "type": "main", "index": 0 }]]
+    },
+    "Fetch Instagram Accounts": {
+      "main": [[{ "node": "Generate Idea, Script & Caption (Needs Approval)", "type": "main", "index": 0 }]]
+    },
+    "Generate Idea, Script & Caption (Needs Approval)": {
+      "main": [[{ "node": "Human Approval Guard (Never Auto-Publish)", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "meta": {
+    "notes": "Self-hosted n8n workflow (₹0). Generates daily draft Reels into Approval Center. NEVER bypasses human approval."
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "REEL FACTORY AI",
+  "short_name": "Reel Factory",
+  "description": "Zero-budget mobile-first AI Instagram Reel production studio with mandatory human approval.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#090b0e",
+  "theme_color": "#090b0e",
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

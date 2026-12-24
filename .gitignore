@@ -1,0 +1,12 @@
+node_modules
+dist
+.env
+.env.local
+media/videos/*
+media/thumbnails/*
+media/subtitles/*
+media/audio/*
+server/data/db.json
+server/data/*.tmp
+*.log
+.DS_Store
