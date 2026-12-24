@@ -77,6 +77,7 @@ export async function apiRenderVideo(payload: {
   resolution: '1080x1920' | '720x1280';
   includeVoiceover: boolean;
   includeAmbientMusic: boolean;
+  voiceConfig?: { voice?: string; speed?: number; pitch?: number };
 }) {
   return safeJson<{
     ok: boolean;
@@ -84,6 +85,9 @@ export async function apiRenderVideo(payload: {
     thumbnailUrl: string;
     srtUrl: string;
     voiceoverUrl: string | null;
+    hasVoiceover: boolean;
+    hasAmbientMusic: boolean;
+    voiceError?: string | null;
     srtContent: string;
     durationSec: number;
     resolution: string;

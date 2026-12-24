@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Play, Pause, Volume2 } from 'lucide-react';
+import { Play, Pause, Volume2, VolumeX } from 'lucide-react';
 import type { InstagramAccount, Reel } from '../types';
 import { totalDuration } from '../lib/format';
 
@@ -11,6 +11,7 @@ interface ReelPreviewProps {
 
 export function ReelPreview({ reel, account, compact = false }: ReelPreviewProps) {
   const [playing, setPlaying] = useState(false);
+  const [muted, setMuted] = useState(false);
   const [sceneIdx, setSceneIdx] = useState(0);
   const scenes = reel.scenes.length > 0
     ? reel.scenes
@@ -21,11 +22,36 @@ export function ReelPreview({ reel, account, compact = false }: ReelPreviewProps
 
   useEffect(() => {
     setSceneIdx(0);
+    setPlaying(false);
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
   }, [reel.id]);
+
+  // Stop speech when unmounting or pausing
+  useEffect(() => {
+    if (!playing || muted) {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+      return;
+    }
+    if (reel.videoUrl || compact) return;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      const line = (current.narration || current.captionText || reel.title || '').trim();
+      if (line) {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(line);
+        utter.rate = Math.max(0.75, Math.min(1.4, (reel.voiceoverConfig?.speed || 158) / 158));
+        utter.pitch = Math.max(0.6, Math.min(1.4, (reel.voiceoverConfig?.pitch || 46) / 48));
+        window.speechSynthesis.speak(utter);
+      }
+    }
+  }, [playing, muted, sceneIdx, current.narration, current.captionText, reel.title, reel.videoUrl, reel.voiceoverConfig, compact]);
 
   useEffect(() => {
     if (!playing) return;
-    const ms = Math.max(1800, (current.durationSec || 4) * 550);
+    const ms = Math.max(2400, (current.durationSec || 4) * 750);
     const timer = window.setTimeout(() => {
       setSceneIdx((prev) => (prev + 1) % scenes.length);
     }, ms);
@@ -48,13 +74,16 @@ export function ReelPreview({ reel, account, compact = false }: ReelPreviewProps
         {/* Top brand bar */}
         <div className="absolute inset-x-0 top-0 h-1.5" style={{ background: account.primaryColor }} />
 
-        {/* If a real rendered MP4 video exists, show it natively with controls */}
+        {/* If a real rendered MP4 video exists, show it natively with sound enabled */}
         {reel.videoUrl && !compact ? (
           <video
+            key={reel.videoUrl}
             src={reel.videoUrl}
             poster={reel.thumbnailUrl || undefined}
             controls
             playsInline
+            muted={false}
+            preload="metadata"
             className="h-full w-full object-cover"
           />
         ) : (
@@ -104,10 +133,18 @@ export function ReelPreview({ reel, account, compact = false }: ReelPreviewProps
             className="btn-ghost flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
           >
             {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-            {playing ? 'Pause Preview' : 'Play Scenes'}
+            {playing ? 'Pause Preview' : 'Play Scenes + Voice'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setMuted((m) => !m)}
+            aria-label={muted ? 'Unmute preview voice' : 'Mute preview voice'}
+            className="btn-ghost flex items-center justify-center rounded-lg p-1.5 text-xs"
+          >
+            {muted ? <VolumeX className="h-3.5 w-3.5 text-slate-400" /> : <Volume2 className="h-3.5 w-3.5 text-emerald-400" />}
           </button>
           <span className="font-mono text-[11px] text-slate-400">
-            Scene {sceneIdx + 1}/{scenes.length}
+            {sceneIdx + 1}/{scenes.length}
           </span>
         </div>
       )}

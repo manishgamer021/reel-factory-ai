@@ -29,6 +29,7 @@ export function VideoProductionPage() {
     setSelectedReelId,
     createOrUpdateReel,
     serverStatus,
+    settings,
     setPage,
     notify,
   } = useApp();
@@ -37,7 +38,9 @@ export function VideoProductionPage() {
   const reel = filtered.find((r) => r.id === selectedReelId) || filtered[0] || null;
   const account = reel ? accounts.find((a) => a.id === reel.accountId) || accounts[0] : accounts[0];
 
-  const [resolution, setResolution] = useState<'1080x1920' | '720x1280'>('1080x1920');
+  const [resolution, setResolution] = useState<'1080x1920' | '720x1280'>(
+    settings.defaultResolution || '720x1280'
+  );
   const [includeVoiceover, setIncludeVoiceover] = useState(true);
   const [includeAmbient, setIncludeAmbient] = useState(true);
   const [rendering, setRendering] = useState(false);
@@ -55,6 +58,7 @@ export function VideoProductionPage() {
         resolution,
         includeVoiceover,
         includeAmbientMusic: includeAmbient,
+        voiceConfig: reel.voiceoverConfig,
       });
       createOrUpdateReel({
         ...reel,
@@ -63,9 +67,16 @@ export function VideoProductionPage() {
         voiceoverUrl: res.voiceoverUrl || reel.voiceoverUrl,
         srtContent: res.srtContent,
       });
-      notify(`Rendered real ${res.resolution} MP4 (${(res.sizeBytes / 1024).toFixed(0)} KB) via FFmpeg`, 'success');
+      if (includeVoiceover && !res.hasVoiceover) {
+        notify(`Video rendered, but voiceover failed (${res.voiceError || 'espeak-ng unavailable'}).`, 'warning');
+      } else {
+        const audioTag = res.hasVoiceover
+          ? (res.hasAmbientMusic ? 'with voiceover + music' : 'with voiceover')
+          : (res.hasAmbientMusic ? 'music only' : 'silent');
+        notify(`Rendered ${res.resolution} MP4 ${audioTag} (${(res.sizeBytes / 1024).toFixed(0)} KB)`, 'success');
+      }
     } catch (err) {
-      notify((err as Error).message || 'FFmpeg render failed — try Browser 9:16 Export.', 'error');
+      notify((err as Error).message || 'FFmpeg render failed — try 720×1280 resolution.', 'error');
     } finally {
       setRendering(false);
     }
@@ -79,7 +90,7 @@ export function VideoProductionPage() {
       const out = await renderBrowserVideo(reel, account, resolution, (p) => setProgress(p));
       setBrowserVideoUrl(out.blobUrl);
       createOrUpdateReel({ ...reel, thumbnailUrl: out.thumbnailUrl });
-      notify(`Exported 9:16 browser video (${(out.sizeBytes / 1024).toFixed(0)} KB WebM)`, 'success');
+      notify(`Exported visual-only silent WebM (${(out.sizeBytes / 1024).toFixed(0)} KB). Use "Render MP4 (FFmpeg)" for voice + sound.`, 'warning');
     } catch (err) {
       notify((err as Error).message, 'error');
     } finally {
@@ -235,9 +246,12 @@ export function VideoProductionPage() {
                   className="btn-ghost inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-semibold"
                 >
                   {progress !== null ? <Loader2 className="h-4 w-4 animate-spin" /> : <Clapperboard className="h-4 w-4 text-sky-400" />}
-                  {progress !== null ? `Rendering ${progress}%...` : 'Export in Browser (9:16)'}
+                  {progress !== null ? `Rendering ${progress}%...` : 'Export Silent Video (Browser)'}
                 </button>
               </div>
+              <p className="text-[11px] text-slate-400">
+                For voiceover + background sound, tap <strong>Render MP4 (FFmpeg)</strong>. Browser export is visual-only (no audio track).
+              </p>
 
               {!serverStatus.ffmpeg.available && (
                 <p className="text-[11px] text-amber-300/85">

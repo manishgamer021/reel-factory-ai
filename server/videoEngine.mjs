@@ -144,18 +144,24 @@ export async function renderReelVideo({
       sceneMeta.push({ start: t, end: t + dur, dur, labelFile, bodyFile });
       t += dur;
     }
-    const totalDuration = Math.max(4, t);
+    const totalSceneDuration = Math.max(4, t);
 
     const handleFile = path.join(tmpDir, 'handle.txt');
     const brandFile = path.join(tmpDir, 'brand.txt');
     await fs.writeFile(handleFile, String(account?.username || '@reelfactory'), 'utf8');
     await fs.writeFile(brandFile, `${account?.name || 'REEL FACTORY AI'}  ·  ${reel.format || 'REEL'}`.toUpperCase(), 'utf8');
 
-    // 3. Optional free voiceover audio via espeak-ng
+    // 3. Optional free voiceover audio via espeak-ng (measured so video never cuts off voice)
     let voiceWavPath = null;
+    let voiceError = null;
+    let voiceDurationSec = 0;
     if (includeVoiceover) {
       try {
-        const scriptText = scenes.map((s) => s.narration || s.captionText).filter(Boolean).join('. ');
+        const scriptText = scenes
+          .map((s) => String(s.narration || s.captionText || '').trim())
+          .filter(Boolean)
+          .map((line) => (/[.!?]$/.test(line) ? line : `${line}.`))
+          .join(' ');
         const vo = await synthesizeVoiceover({
           text: scriptText,
           outDir: audioDir,
@@ -165,10 +171,28 @@ export async function renderReelVideo({
           pitch: voiceConfig.pitch || 46,
         });
         voiceWavPath = vo.wavPath;
+        try {
+          const { stdout: durOut } = await execFileAsync('ffprobe', [
+            '-v', 'error',
+            '-show_entries', 'format=duration',
+            '-of', 'default=noprint_wrappers=1:nokey=1',
+            voiceWavPath,
+          ]);
+          const parsedDur = parseFloat(durOut.trim());
+          if (Number.isFinite(parsedDur) && parsedDur > 0) {
+            voiceDurationSec = parsedDur;
+          }
+        } catch {
+          // fall back to scene duration
+        }
       } catch (err) {
+        voiceError = err.message;
         console.warn('[Video] espeak-ng unavailable, continuing without voice track:', err.message);
       }
     }
+
+    // Ensure video is long enough to contain the entire spoken voiceover plus a clean 0.6s outro tail
+    const totalDuration = Math.max(totalSceneDuration, voiceDurationSec > 0 ? Math.ceil(voiceDurationSec + 0.6) : 0);
 
     // 4. Build FFmpeg filter graph
     const bgHex = hexToFfmpegColor(account?.secondaryColor || '#0b0e14', '0x0b0e14');
@@ -196,8 +220,10 @@ export async function renderReelVideo({
         `drawtext=fontfile=${escapedFont}:textfile=${handleFile}:expansion=none:fontcolor=${primaryHex}:fontsize=${footerSize}:x=(w-text_w)/2:y=${Math.round(height * 0.89)}`
       );
 
-      for (const sm of sceneMeta) {
-        const enable = `between(t\\,${sm.start.toFixed(2)}\\,${sm.end.toFixed(2)})`;
+      for (let i = 0; i < sceneMeta.length; i++) {
+        const sm = sceneMeta[i];
+        const endT = i === sceneMeta.length - 1 ? totalDuration : sm.end;
+        const enable = `between(t\\,${sm.start.toFixed(2)}\\,${endT.toFixed(2)})`;
         filters.push(
           `drawtext=fontfile=${escapedFont}:textfile=${sm.labelFile}:expansion=none:fontcolor=${accentHex}:fontsize=${labelSize}:x=(w-text_w)/2:y=${Math.round(height * 0.23)}:enable='${enable}'`,
           `drawtext=fontfile=${escapedFont}:textfile=${sm.bodyFile}:expansion=none:text_align=C:fontcolor=0xffffff:fontsize=${bodySize}:line_spacing=22:x=(w-text_w)/2:y=(h-text_h)/2:enable='${enable}'`
@@ -212,14 +238,20 @@ export async function renderReelVideo({
       '-i', `color=c=${bgHex}:s=${width}x${height}:r=${fps}:d=${totalDuration.toFixed(2)}`,
     ];
 
+    // Gentle, Android-speaker-audible copyright-free warm chord bed (A3 + E4)
+    const ambientSrc = `aevalsrc=0.05*sin(2*PI*220*t)+0.035*sin(2*PI*330*t):s=44100:d=${totalDuration.toFixed(2)}`;
+
     if (voiceWavPath && includeAmbientMusic) {
-      // Mix real voiceover + gentle copyright-free ambient chord generated purely by FFmpeg
+      // normalize=0 prevents FFmpeg amix from cutting voiceover volume in half (-6 dB)
       args.push(
         '-i', voiceWavPath,
         '-f', 'lavfi',
-        '-i', `sine=frequency=110:sample_rate=44100:duration=${totalDuration.toFixed(2)}`,
+        '-i', ambientSrc,
         '-filter_complex',
-        `[0:v]${filters.join(',')}[vout];[2:a]volume=0.045,lowpass=f=320[amb];[1:a]apad=whole_dur=${totalDuration.toFixed(2)},volume=1.0[vo];[vo][amb]amix=inputs=2:duration=first[aout]`,
+        `[0:v]${filters.join(',')}[vout];` +
+          `[2:a]aformat=sample_rates=44100:channel_layouts=stereo,lowpass=f=1200,volume=0.35[amb];` +
+          `[1:a]aformat=sample_rates=44100:channel_layouts=stereo,apad=whole_dur=${totalDuration.toFixed(2)},volume=2.2,alimiter=limit=0.95[vo];` +
+          `[vo][amb]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]`,
         '-map', '[vout]',
         '-map', '[aout]'
       );
@@ -227,16 +259,17 @@ export async function renderReelVideo({
       args.push(
         '-i', voiceWavPath,
         '-filter_complex',
-        `[0:v]${filters.join(',')}[vout];[1:a]apad=whole_dur=${totalDuration.toFixed(2)}[aout]`,
+        `[0:v]${filters.join(',')}[vout];` +
+          `[1:a]aformat=sample_rates=44100:channel_layouts=stereo,apad=whole_dur=${totalDuration.toFixed(2)},volume=2.2,alimiter=limit=0.95[aout]`,
         '-map', '[vout]',
         '-map', '[aout]'
       );
     } else if (includeAmbientMusic) {
       args.push(
         '-f', 'lavfi',
-        '-i', `sine=frequency=110:sample_rate=44100:duration=${totalDuration.toFixed(2)}`,
+        '-i', ambientSrc,
         '-filter_complex',
-        `[0:v]${filters.join(',')}[vout];[1:a]volume=0.055,lowpass=f=320[aout]`,
+        `[0:v]${filters.join(',')}[vout];[1:a]aformat=sample_rates=44100:channel_layouts=stereo,lowpass=f=1200,volume=0.8[aout]`,
         '-map', '[vout]',
         '-map', '[aout]'
       );
@@ -251,8 +284,10 @@ export async function renderReelVideo({
       '-pix_fmt', 'yuv420p',
       '-movflags', '+faststart',
       '-c:a', 'aac',
+      '-ar', '44100',
+      '-ac', '2',
       '-b:a', '128k',
-      '-shortest',
+      '-t', totalDuration.toFixed(2),
       mp4Path
     );
 
@@ -275,6 +310,9 @@ export async function renderReelVideo({
       thumbnailUrl: `/media/thumbnails/${fileBase}.jpg`,
       srtUrl: `/media/subtitles/${fileBase}.srt`,
       voiceoverUrl: voiceWavPath ? `/media/audio/${fileBase}.wav` : null,
+      hasVoiceover: Boolean(voiceWavPath),
+      hasAmbientMusic: Boolean(includeAmbientMusic),
+      voiceError,
       srtContent,
       durationSec: totalDuration,
       resolution: `${width}x${height}`,

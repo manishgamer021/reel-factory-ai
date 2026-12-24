@@ -34,6 +34,7 @@ export async function synthesizeVoiceover({
 
   await execFileAsync('espeak-ng', [
     '-v', safeVoice,
+    '-a', '180',
     '-s', String(safeSpeed),
     '-p', String(safePitch),
     '-w', wavPath,
