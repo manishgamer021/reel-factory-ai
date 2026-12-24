@@ -205,9 +205,20 @@ export async function downloadStockClipToFile(rawUrl, destPath) {
   if (!isAllowedStockUrl(rawUrl)) {
     throw new Error('Blocked untrusted background video URL. Only official Pixabay / Pexels HTTPS links are allowed.');
   }
-  const res = await fetch(rawUrl, { signal: AbortSignal.timeout(30000) });
+  const res = await fetch(rawUrl, {
+    redirect: 'follow',
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (compatible; ReelFactoryAI/1.0)',
+      Accept: 'video/mp4,video/*;q=0.9,*/*;q=0.5',
+    },
+    signal: AbortSignal.timeout(35000),
+  });
   if (!res.ok || !res.body) {
     throw new Error(`Stock video download failed (HTTP ${res.status})`);
+  }
+  const ctype = String(res.headers.get('content-type') || '').toLowerCase();
+  if (ctype && !ctype.includes('video') && !ctype.includes('octet-stream')) {
+    throw new Error(`Unexpected stock response type (${ctype})`);
   }
   const maxBytes = 20 * 1024 * 1024;
   const contentLen = Number(res.headers.get('content-length') || 0);
@@ -224,6 +235,11 @@ export async function downloadStockClipToFile(rawUrl, destPath) {
     }
   });
   await pipeline(nodeStream, fileStream);
+  if (bytes < 20_000) {
+    await fs.rm(destPath, { force: true }).catch(() => {});
+    throw new Error('Downloaded stock clip was too small/empty.');
+  }
+  console.log(`[Stock] Downloaded ${Math.round(bytes / 1024)} KB clip (${ctype || 'mp4'})`);
   return { destPath, sizeBytes: bytes };
 }
 

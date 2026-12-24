@@ -299,7 +299,7 @@ export const SEED_DEMO_ANALYTICS: AnalyticsEntry[] = [
 export const DEFAULT_SETTINGS: AppSettings = {
   ownerName: 'Owner',
   strictApprovalRequired: true,
-  defaultResolution: '1080x1920',
+  defaultResolution: '720x1280',
   defaultTimezone: 'Asia/Kolkata',
   showDemoAnalytics: true,
   supabaseUrl: '',

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Clapperboard,
   Download,
@@ -43,6 +43,7 @@ export function VideoProductionPage() {
   const reel = filtered.find((r) => r.id === selectedReelId) || filtered[0] || null;
   const account = reel ? accounts.find((a) => a.id === reel.accountId) || accounts[0] : accounts[0];
 
+  const previewRef = useRef<HTMLDivElement | null>(null);
   const [resolution, setResolution] = useState<'1080x1920' | '720x1280'>(
     settings.defaultResolution || '720x1280'
   );
@@ -50,6 +51,7 @@ export function VideoProductionPage() {
   const [includeAmbient, setIncludeAmbient] = useState(true);
   const [useSavedVoiceover, setUseSavedVoiceover] = useState(true);
   const [rendering, setRendering] = useState(false);
+  const [renderStatusMsg, setRenderStatusMsg] = useState<{ tone: 'info' | 'success' | 'error'; text: string } | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
   const [browserVideoUrl, setBrowserVideoUrl] = useState<string | null>(null);
 
@@ -122,6 +124,10 @@ export function VideoProductionPage() {
     if (!reel || !account) return;
     setRendering(true);
     setProgress(null);
+    setRenderStatusMsg({
+      tone: 'info',
+      text: `Rendering ${resolution} MP4${selectedClip ? ` + "${selectedClip.title}" clip` : ''}${includeVoiceover ? ' + voiceover' : ''}... Please wait 20–60s (do not close this tab).`,
+    });
     try {
       const res = await apiRenderVideo({
         reel,
@@ -152,16 +158,25 @@ export function VideoProductionPage() {
         setStockNote(`Background used: ${res.backgroundUsed}`);
       }
       if (includeVoiceover && !res.hasVoiceover) {
-        notify(`Video rendered, but voiceover failed (${res.voiceError || 'TTS unavailable'}).`, 'warning');
+        const msg = `Video rendered, but voiceover failed (${res.voiceError || 'TTS unavailable'}).`;
+        setRenderStatusMsg({ tone: 'error', text: msg });
+        notify(msg, 'warning');
       } else {
         const audioTag = res.hasVoiceover
           ? `${res.voiceEngine || 'voice'}${res.hasAmbientMusic ? ` + ${res.musicMood}` : ''}`
           : (res.hasAmbientMusic ? `${res.musicMood} only` : 'silent');
         const bgTag = res.backgroundUsed ? ` · BG: ${res.backgroundUsed}` : '';
-        notify(`Rendered ${res.resolution} ${res.fps || 30}fps MP4 (${audioTag}${bgTag}, ${(res.sizeBytes / 1024).toFixed(0)} KB)`, res.backgroundNote ? 'warning' : 'success');
+        const msg = `Done! ${res.resolution} ${res.fps || 30}fps MP4 ready (${audioTag}${bgTag}, ${(res.sizeBytes / 1024).toFixed(0)} KB). Scroll up to play & download.`;
+        setRenderStatusMsg({ tone: 'success', text: msg });
+        notify(msg, res.backgroundNote ? 'warning' : 'success');
       }
+      setTimeout(() => {
+        previewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 200);
     } catch (err) {
-      notify((err as Error).message || 'FFmpeg render failed — try 720×1280 resolution.', 'error');
+      const msg = (err as Error).message || 'FFmpeg render failed — switch resolution to 720×1280 and retry.';
+      setRenderStatusMsg({ tone: 'error', text: msg });
+      notify(msg, 'error');
     } finally {
       setRendering(false);
     }
@@ -229,8 +244,13 @@ export function VideoProductionPage() {
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           {/* Preview Column */}
-          <div className="lg:col-span-5 studio-card rounded-2xl p-5 flex flex-col items-center justify-center gap-4">
-            <ReelPreview reel={reel} account={account} />
+          <div ref={previewRef} className="lg:col-span-5 studio-card rounded-2xl p-5 flex flex-col items-center justify-center gap-4 scroll-mt-16">
+            <ReelPreview
+              reel={reel}
+              account={account}
+              previewBgUrl={uploadedBg?.url || selectedClip?.thumbnailUrl || null}
+              previewBgKind={uploadedBg ? uploadedBg.kind : 'image'}
+            />
             {(reel.videoUrl || browserVideoUrl) && (
               <div className="w-full space-y-2">
                 <a
@@ -323,18 +343,25 @@ export function VideoProductionPage() {
               )}
 
               {selectedClip && !uploadedBg && (
-                <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-400/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
-                  <span className="truncate">
-                    Selected clip: <strong>{selectedClip.title}</strong> ({selectedClip.provider} · {selectedClip.durationSec}s)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedClip(null)}
-                    className="rounded p-1 hover:bg-white/10"
-                    aria-label="Clear selected clip"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
+                <div className="space-y-1 rounded-xl border border-sky-400/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate">
+                      Selected clip: <strong>{selectedClip.title}</strong> ({selectedClip.provider} · {selectedClip.durationSec}s)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedClip(null)}
+                      className="rounded p-1 hover:bg-white/10"
+                      aria-label="Clear selected clip"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  {reel.videoUrl && (
+                    <p className="text-[10px] text-amber-200/90">
+                      Previewing previous render above — tap <strong>Render MP4 (FFmpeg)</strong> below to rebuild with this clip.
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -420,8 +447,8 @@ export function VideoProductionPage() {
                     onChange={(e) => setResolution(e.target.value as '1080x1920' | '720x1280')}
                     className="studio-input w-full rounded-xl px-3 py-2 text-sm font-mono"
                   >
-                    <option value="1080x1920">1080×1920 (Full HD 9:16)</option>
-                    <option value="720x1280">720×1280 (Fast Android Lite)</option>
+                    <option value="720x1280">720×1280 (Recommended · Fast Free Tier)</option>
+                    <option value="1080x1920">1080×1920 (Full HD · Heavy on 512 MB)</option>
                   </select>
                 </label>
 
@@ -433,7 +460,7 @@ export function VideoProductionPage() {
                       onChange={(e) => setIncludeVoiceover(e.target.checked)}
                       className="accent-amber-500 h-4 w-4"
                     />
-                    Include natural voiceover (gTTS / edge-tts / espeak)
+                    Include natural voiceover (Gemini / edge-tts / gTTS)
                   </label>
                   {reel.voiceoverUrl && includeVoiceover && (
                     <label className="inline-flex items-center gap-2 cursor-pointer text-emerald-300">
@@ -479,6 +506,25 @@ export function VideoProductionPage() {
                   {progress !== null ? `Rendering ${progress}%...` : 'Export Silent Video (Browser)'}
                 </button>
               </div>
+
+              {renderStatusMsg && (
+                <div
+                  role="status"
+                  className={`flex items-start gap-2 rounded-xl border px-3 py-2.5 text-xs leading-snug ${
+                    renderStatusMsg.tone === 'success'
+                      ? 'border-emerald-400/35 bg-emerald-500/12 text-emerald-200'
+                      : renderStatusMsg.tone === 'error'
+                        ? 'border-rose-400/35 bg-rose-500/12 text-rose-200'
+                        : 'border-sky-400/35 bg-sky-500/12 text-sky-200'
+                  }`}
+                >
+                  {rendering && renderStatusMsg.tone === 'info' && (
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin mt-0.5" />
+                  )}
+                  <span>{renderStatusMsg.text}</span>
+                </div>
+              )}
+
               <p className="text-[11px] text-slate-400">
                 For voiceover + background sound + B-roll, tap <strong>Render MP4 (FFmpeg)</strong>. Browser export is visual-only.
               </p>

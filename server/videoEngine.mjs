@@ -341,8 +341,8 @@ export async function renderReelVideo({
     const accentHex = hexToFfmpegColor(account?.accentColor || '#10b981', '0x10b981');
 
     const filters = [
-      // Subtle cinematic vignette gives depth & eliminates flat solid look
-      'vignette=PI/4.6',
+      // Gentle cinematic vignette gives depth without crushing dark space/night B-roll
+      'vignette=PI/6.5',
       // Gentle atmospheric ambient accent bars breathing smoothly
       `drawbox=x=0:y=0:w=iw:h=${Math.round(height * 0.011)}:color=${primaryHex}:t=fill`,
     ];
@@ -549,9 +549,9 @@ export async function renderReelVideo({
             `crop=${width}:${height}`,
             'setsar=1',
             `fps=${fps}`,
-            // Keep stock B-roll vibrant & visible while ensuring crisp white caption contrast
-            'eq=contrast=1.08:brightness=0.02:saturation=1.05',
-            'drawbox=x=0:y=0:w=iw:h=ih:color=0x000000@0.28:t=fill',
+            // Keep stock B-roll bright & vibrant (especially dark space/night clips!) with crisp caption readability
+            'eq=contrast=1.06:brightness=0.05:saturation=1.10',
+            'drawbox=x=0:y=0:w=iw:h=ih:color=0x000000@0.20:t=fill',
           ];
           hasRealBg = true;
         }
