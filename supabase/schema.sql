@@ -146,6 +146,17 @@ alter table public.reel_analytics enable row level security;
 create policy "owner_accounts" on public.instagram_accounts
   for all using (auth.uid() = owner_id) with check (auth.uid() = owner_id);
 
+-- 7. Single-workspace Durable State Snapshot (used by server/store.mjs when SUPABASE_URL is set)
+-- Keeps Render free-tier restarts from wiping accounts, approvals, audit logs, or Meta tokens.
+-- Note: Use SUPABASE_SERVICE_ROLE_KEY strictly on the backend server (never in browser code).
+create table if not exists public.reel_factory_state (
+  id text primary key,
+  data jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.reel_factory_state enable row level security;
+
 -- Performance indexes
 create index if not exists idx_reels_account on public.reels(account_id);
 create index if not exists idx_reels_approval on public.reels(approval_status);

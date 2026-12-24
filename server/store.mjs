@@ -140,7 +140,59 @@ function createDefaultDb() {
   };
 }
 
+function getSupabaseStateConfig() {
+  const url = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || '';
+  return url && key ? { url, key } : null;
+}
+
+async function readSupabaseDb(cfg) {
+  const res = await fetch(
+    `${cfg.url}/rest/v1/reel_factory_state?id=eq.default&select=data`,
+    {
+      headers: {
+        apikey: cfg.key,
+        Authorization: `Bearer ${cfg.key}`,
+      },
+    }
+  );
+  if (!res.ok) throw new Error(`Supabase read HTTP ${res.status}`);
+  const rows = await res.json();
+  if (Array.isArray(rows) && rows[0]?.data) return rows[0].data;
+  return null;
+}
+
+async function writeSupabaseDb(cfg, db) {
+  const res = await fetch(`${cfg.url}/rest/v1/reel_factory_state`, {
+    method: 'POST',
+    headers: {
+      apikey: cfg.key,
+      Authorization: `Bearer ${cfg.key}`,
+      'Content-Type': 'application/json',
+      Prefer: 'resolution=merge-duplicates,return=minimal',
+    },
+    body: JSON.stringify({
+      id: 'default',
+      data: db,
+      updated_at: new Date().toISOString(),
+    }),
+  });
+  if (!res.ok) throw new Error(`Supabase write HTTP ${res.status}`);
+}
+
 export async function readDb() {
+  const sb = getSupabaseStateConfig();
+  if (sb) {
+    try {
+      const remote = await readSupabaseDb(sb);
+      if (remote && Array.isArray(remote.accounts)) return remote;
+      const fresh = createDefaultDb();
+      await writeSupabaseDb(sb, fresh).catch(() => {});
+      return fresh;
+    } catch (err) {
+      console.warn('[Store] Supabase read failed, falling back to local db.json:', err.message);
+    }
+  }
   try {
     const raw = await fs.readFile(DB_PATH, 'utf8');
     return JSON.parse(raw);
@@ -152,6 +204,14 @@ export async function readDb() {
 }
 
 export async function writeDb(db) {
+  const sb = getSupabaseStateConfig();
+  if (sb) {
+    try {
+      await writeSupabaseDb(sb, db);
+    } catch (err) {
+      console.warn('[Store] Supabase write failed, saving to local db.json fallback:', err.message);
+    }
+  }
   await fs.mkdir(DATA_DIR, { recursive: true });
   const tmp = `${DB_PATH}.tmp`;
   await fs.writeFile(tmp, JSON.stringify(db, null, 2), 'utf8');

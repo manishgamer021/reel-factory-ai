@@ -24,10 +24,24 @@ app.use('/media', express.static(MEDIA_ROOT));
 // Keep OAuth CSRF states in memory
 const oauthStates = new Map();
 
+// Prevent concurrent FFmpeg renders from causing OOM on 512 MB free-tier containers
+let renderInProgress = false;
+
+// ---- Lightweight Health Check (Zero subprocess overhead for Render/uptime checks) ----
+app.get('/health', (_req, res) => {
+  res.status(200).json({
+    ok: true,
+    service: 'reel-factory-ai',
+    uptimeSec: Math.round(process.uptime()),
+  });
+});
+
 // ---- System Status & Capabilities ----
 app.get('/api/status', async (_req, res) => {
   const [ffmpeg, tts] = await Promise.all([checkFfmpegAvailable(), checkTtsAvailable()]);
   const meta = getMetaConfig();
+  const supabaseKeyPresent = Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY);
+  const supabaseConfigured = Boolean(process.env.SUPABASE_URL && supabaseKeyPresent);
   res.json({
     ok: true,
     zeroBudgetMode: true,
@@ -37,8 +51,10 @@ app.get('/api/status', async (_req, res) => {
     ffmpeg,
     tts,
     meta,
-    supabaseConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY),
+    supabaseConfigured,
+    storageBackend: supabaseConfigured ? 'supabase' : 'local_json',
     approvalGateEnforced: true,
+    renderBusy: renderInProgress,
   });
 });
 
@@ -229,6 +245,13 @@ app.post('/api/voice/synthesize', async (req, res) => {
 
 // ---- Video Production (Real FFmpeg 1080x1920 MP4 + Thumbnail + SRT) ----
 app.post('/api/videos/render', async (req, res) => {
+  if (renderInProgress) {
+    return res.status(429).json({
+      ok: false,
+      error: 'Another video render is currently in progress. Wait for it to finish (keeps 512 MB free-tier RAM safe).',
+    });
+  }
+  renderInProgress = true;
   try {
     const db = await readDb();
     const { reel: reelPayload, account: accountPayload, resolution = '1080x1920', includeVoiceover = true, includeAmbientMusic = true, voiceConfig = {} } = req.body || {};
@@ -262,6 +285,8 @@ app.post('/api/videos/render', async (req, res) => {
     res.json({ ok: true, ...rendered });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
+  } finally {
+    renderInProgress = false;
   }
 });
 
@@ -471,12 +496,15 @@ app.get('/api/instagram/callback', async (req, res) => {
   }
 });
 
-// Serve built frontend in production
+// Serve built frontend in production (initialized once at startup)
+const staticMiddleware = express.static(DIST_DIR);
 app.use(async (req, res, next) => {
-  if (req.path.startsWith('/api') || req.path.startsWith('/media')) return next();
+  if (req.method !== 'GET' || req.path === '/health' || req.path.startsWith('/api') || req.path.startsWith('/media')) {
+    return next();
+  }
   try {
     await fs.access(path.join(DIST_DIR, 'index.html'));
-    express.static(DIST_DIR)(req, res, () => {
+    staticMiddleware(req, res, () => {
       res.sendFile(path.join(DIST_DIR, 'index.html'));
     });
   } catch {

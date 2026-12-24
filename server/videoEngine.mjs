@@ -245,6 +245,7 @@ export async function renderReelVideo({
     }
 
     args.push(
+      '-threads', '1',
       '-c:v', 'libx264',
       '-preset', 'ultrafast',
       '-pix_fmt', 'yuv420p',
@@ -255,7 +256,7 @@ export async function renderReelVideo({
       mp4Path
     );
 
-    await execFileAsync('ffmpeg', args, { timeout: 120000 });
+    await execFileAsync('ffmpeg', args, { timeout: 180000 });
 
     // 5. Extract real thumbnail JPEG at 1.2s
     const thumbPath = path.join(thumbDir, `${fileBase}.jpg`);
